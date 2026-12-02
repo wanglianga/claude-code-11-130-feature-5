@@ -4,7 +4,7 @@ import { buildRectangleDoc } from '../src/core/scenarios';
 import { exportSketchSvg } from '../src/core/exportSvg';
 
 describe('acceptance report', () => {
-  it('all five acceptance steps pass', () => {
+  it('all eleven acceptance steps pass (5 sketch + 6 family)', () => {
     const report = runAcceptance();
     for (const step of report.steps) {
       if (!step.pass) console.error(step.id, step.details.join(' | '), step.stats);
@@ -15,6 +15,12 @@ describe('acceptance report', () => {
       'ad-lock-rejects-drag',
       'two-rect-independent',
       'bridge-merges-blocks',
+      'family-unique-solution',
+      'family-ten-lattice-points',
+      'family-engines-agree',
+      'family-rejection-reasons',
+      'family-slanted-polygon',
+      'family-instance-provenance',
     ]);
     expect(report.allPassed).toBe(true);
   });

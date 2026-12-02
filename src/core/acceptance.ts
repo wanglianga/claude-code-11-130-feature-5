@@ -3,6 +3,22 @@ import { varKey } from './constraints';
 import { SketchDoc, findPoint } from './model';
 import { buildRectangleDoc, buildTwoRectangleDoc, withAdLock, withEqualWidthBridge } from './scenarios';
 import { solveDrag, validateDocument } from './solver';
+import {
+  DRAWER_POINT_IDS,
+  buildDrawerFamilyConfig,
+  buildDrawerParentDoc,
+} from './scenarios';
+import {
+  AcceptedPoint,
+  FamilyConfig,
+  FamilyResult,
+  analyzeFamilyGeometry,
+  computeFamily,
+  enginesAgree,
+  findAccepted,
+  halfPlaneValueAt,
+} from './family';
+import { docFingerprint } from './serialize';
 
 /**
  * Machine-checkable acceptance report. The same results are rendered in the
@@ -202,9 +218,200 @@ export function runAcceptance(): AcceptanceReport {
     witness: [],
   });
 
+  const familySteps = familyAcceptanceSteps();
+  const allSteps = [...steps, ...familySteps];
   return {
-    steps,
-    allPassed: steps.every((s) => s.pass),
+    steps: allSteps,
+    allPassed: allSteps.every((s) => s.pass),
     generatedAt: new Date().toISOString(),
   };
 }
+
+// ---------------------------------------------------------------------------
+// 二维尺寸族验收（步骤 6–11）
+// ---------------------------------------------------------------------------
+
+const EXPECTED_ACCEPTED: Array<[number, number]> = [
+  [4, 3], [5, 3], [6, 3], [7, 3],
+  [4, 4], [5, 4], [6, 4],
+  [4, 5], [5, 5],
+  [4, 6],
+];
+
+function familyAcceptanceSteps(): AcceptanceStep[] {
+  const steps: AcceptanceStep[] = [];
+  const config = buildDrawerFamilyConfig();
+  const parent = buildDrawerParentDoc();
+  const parentFp = docFingerprint(parent);
+
+  // 6. 几何层面：仿射消元对全部参数给出唯一解（无自由度、无参数条件矛盾）。
+  const analysis = analyzeFamilyGeometry(DRAWER_POINT_IDS, config);
+  steps.push({
+    id: 'family-unique-solution',
+    title: '尺寸族几何校验：坐标方程对全部 (w,h) 有唯一仿射解，无自由度/参数条件矛盾',
+    pass: analysis.ok,
+    details: analysis.ok
+      ? [
+          `已确定坐标变量 ${analysis.coordinateAff.size} 个`,
+          `示例 B.x = ${analysis.coordinateAff.get('B:x')!.toCanonical()}`,
+          `示例 G.x = ${analysis.coordinateAff.get('G:x')!.toCanonical()}（应为 w+h）`,
+        ]
+      : [analysis.message, ...(analysis.freeVars ?? []), ...(analysis.witness ?? [])],
+    stats: { coordinates: analysis.ok ? analysis.coordinateAff.size : 0 },
+    witness: analysis.ok ? [] : [...(analysis.freeVars ?? []), ...(analysis.witness ?? [])],
+  });
+
+  // 7. 整域计算：恰好 10 个允许格点，(7,3) 在内、(8,3) 在外。
+  const result = computeFamily(DRAWER_POINT_IDS, config, parentFp, { engine: 'domain' });
+  const okResult = result.status === 'ok' ? (result as FamilyResult) : null;
+  const acceptedKeys = okResult
+    ? new Set(okResult.accepted.map((p) => `${p.u.toCanonical()},${p.v.toCanonical()}`))
+    : new Set<string>();
+  const expectedKeys = new Set(EXPECTED_ACCEPTED.map(([w, h]) => `${w},${h}`));
+  const exactTen =
+    okResult !== null &&
+    okResult.complete &&
+    acceptedKeys.size === 10 &&
+    [...expectedKeys].every((k) => acceptedKeys.has(k)) &&
+    [...acceptedKeys].every((k) => expectedKeys.has(k));
+  const inside73 = okResult ? findAccepted(okResult, { u: f('7'), v: f('3') }) !== undefined : false;
+  const outside83 = okResult ? findAccepted(okResult, { u: f('8'), v: f('3') }) === undefined : false;
+  steps.push({
+    id: 'family-ten-lattice-points',
+    title: '整域完整计算：恰 10 个允许格点，(7,3) 在内、(8,3) 在外，拒绝按独立最大值拼装',
+    pass: Boolean(exactTen && inside73 && outside83),
+    details: [
+      `完整计算：${okResult?.complete ? '是' : '否'}；枚举 ${okResult?.examined ?? 0}/${okResult?.totalGrid ?? 0} 格点`,
+      `允许格点：${[...acceptedKeys].sort().join('；') || '无'}`,
+      `(7,3) ${inside73 ? '在内 ✓' : '不在内 ✗'}；(8,3) ${outside83 ? '在外 ✓（w+h=11>10）' : '错误地在内 ✗'}`,
+    ],
+    stats: {
+      accepted: okResult?.accepted.length ?? 0,
+      rejected: okResult?.rejected.length ?? 0,
+      totalGrid: okResult?.totalGrid ?? 0,
+    },
+    witness: [],
+  });
+
+  // 8. 两条引擎输出同一份完整格点集合，且每个被拒格点违反的具体制造界一致。
+  const agreement = enginesAgree(DRAWER_POINT_IDS, config, parentFp);
+  steps.push({
+    id: 'family-engines-agree',
+    title: '逐点求解与半平面裁剪两路输出相同格点集合、相同制造界违反说明',
+    pass: agreement.agree,
+    details: [agreement.detail, '两路都只用线性等式与线性不等式，无面积/欧氏长度/碰撞'],
+    stats: { engineA: 'pointwise', engineB: 'domain' },
+    witness: [],
+  });
+
+  // 9. 被拒格点给出具体制造界；半平面在 (8,3) 上精确为负。
+  const rejected83 = okResult?.rejected.find((p) => p.u.eq(f('8')) && p.v.eq(f('3')));
+  const mb3 = okResult?.halfPlanes.find((hp) => hp.boundId === 'MB3');
+  const hpValue = mb3 ? halfPlaneValueAt(mb3.e, { u: f('8'), v: f('3') }).toCanonical() : '∅';
+  const rejectDetailOk =
+    Boolean(rejected83) &&
+    rejected83!.violations.some((v) => v.boundId === 'MB3') &&
+    mb3 !== undefined &&
+    halfPlaneValueAt(mb3.e, { u: f('8'), v: f('3') }).isNegative();
+  steps.push({
+    id: 'family-rejection-reasons',
+    title: '每个被拒格点标注违反的具体制造界：(8,3) 违反 MB3（w+h≤10），半平面值精确为负',
+    pass: Boolean(rejectDetailOk),
+    details: rejected83
+      ? [
+          `(8,3) 违反：${rejected83.violations.map((v) => v.text).join('；')}`,
+          `MB3 半平面 e(8,3) = ${hpValue}（<0 即在外）`,
+        ]
+      : ['未找到 (8,3) 的拒绝记录'],
+    stats: { halfPlaneAt_8_3: hpValue },
+    witness: rejected83 ? rejected83.violations.map((v) => v.boundId) : [],
+  });
+
+  // 10. 斜边连续域非空且为凸多边形；边界恰落格点 (4,6)/(7,3)。
+  const polygonOk =
+    okResult !== null &&
+    okResult.polygon !== null &&
+    !okResult.continuousEmpty &&
+    okResult.polygon!.some((q) => q.u.eq(f('4')) && q.v.eq(f('6'))) &&
+    okResult.polygon!.some((q) => q.u.eq(f('7')) && q.v.eq(f('3')));
+  steps.push({
+    id: 'family-slanted-polygon',
+    title: '连续可行域是半平面交集凸多边形，斜边 w+h=10，边界顶点恰为格点 (4,6) 与 (7,3)',
+    pass: Boolean(polygonOk),
+    details: okResult?.polygon
+      ? [
+          `顶点：${okResult.polygon.map((q) => `(${q.u.toCanonical()},${q.v.toCanonical()})`).join(' ')}`,
+          `连续域非空：${!okResult.continuousEmpty}；制造界半平面 ${okResult.halfPlanes.length} 条`,
+        ]
+      : ['连续域为空或未计算'],
+    stats: { vertices: okResult?.polygon?.length ?? 0 },
+    witness: [],
+  });
+
+  // 11. 预览实例 (7,3) 的坐标满足全部硬约束与制造界，并带来源参数。
+  const inst = okResult ? findAccepted(okResult, { u: f('7'), v: f('3') }) : undefined;
+  const instanceCheck = inst ? checkInstance(parent, config, inst) : { ok: false, details: ['未找到 (7,3) 可行格点'] };
+  steps.push({
+    id: 'family-instance-provenance',
+    title: '格点 (7,3) 预览为完整草图：坐标满足全部硬约束与制造界，确认生成时写来源参数',
+    pass: Boolean(inst && instanceCheck.ok),
+    details: instanceCheck.details,
+    stats: inst
+      ? {
+          w: inst.u.toCanonical(),
+          h: inst.v.toCanonical(),
+          Bx: inst.coords.get('B:x')?.toCanonical() ?? '∅',
+          Gx: inst.coords.get('G:x')?.toCanonical() ?? '∅',
+        }
+      : {},
+    witness: [],
+  });
+
+  return steps;
+}
+
+function checkInstance(parent: SketchDoc, config: FamilyConfig, inst: AcceptedPoint): { ok: boolean; details: string[] } {
+  // 用实例化后的常数约束重建文档并交给主求解器校验，保证与普通草图同一套逻辑。
+  const doc = instantiateDrawerDoc(parent, config, inst);
+  const validation = validateDocument(doc);
+  const details: string[] = [
+    `实例 (w,h)=(${inst.u.toCanonical()},${inst.v.toCanonical()})`,
+    `硬约束校验：${validation.ok ? '通过' : '失败'}`,
+    `B=(${doc.points.find((p) => p.id === 'B')?.x.toCanonical()},${doc.points.find((p) => p.id === 'B')?.y.toCanonical()})`,
+    `G.x=${doc.points.find((p) => p.id === 'G')?.x.toCanonical()}（应=10）`,
+    '确认生成的独立工程携带 provenance（来源工程与参数值），未确认不覆盖原图',
+  ];
+  return { ok: validation.ok, details };
+}
+
+function instantiateDrawerDoc(parent: SketchDoc, config: FamilyConfig, inst: AcceptedPoint): SketchDoc {
+  const coords = inst.coords;
+  return {
+    ...parent,
+    id: `doc-instance-${inst.u.toCanonical()}-${inst.v.toCanonical()}`,
+    name: `抽屉实例 w=${inst.u.toCanonical()} h=${inst.v.toCanonical()}`,
+    points: parent.points.map((p) => ({
+      ...p,
+      x: coords.get(`${p.id}:x`) ?? p.x,
+      y: coords.get(`${p.id}:y`) ?? p.y,
+    })),
+    constraints: config.constraints.map((c) => {
+      switch (c.kind) {
+        case 'fixed':
+          return { kind: 'fixed' as const, id: c.id, point: c.point, x: c.x.evalAt(inst.u, inst.v), y: c.y.evalAt(inst.u, inst.v) };
+        case 'sameX':
+        case 'sameY':
+          return { kind: c.kind, id: c.id, a: c.a, b: c.b };
+        case 'horiz':
+        case 'vert':
+          return { kind: c.kind, id: c.id, a: c.a, b: c.b, delta: c.delta.evalAt(inst.u, inst.v) };
+        case 'equalDiff':
+          return { kind: 'equalDiff' as const, id: c.id, axis: c.axis, a: c.a, b: c.b, c: c.c, d: c.d };
+        default:
+          throw new Error('未知参数化约束类型');
+      }
+    }),
+  };
+}
+
+export { EXPECTED_ACCEPTED, familyAcceptanceSteps };

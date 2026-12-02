@@ -85,7 +85,7 @@ try {
 
   // Acceptance panel must report all steps passing.
   const accepts = await page.locator('.accept-step').all();
-  check('验收自检面板包含 5 步', accepts.length === 5, `${accepts.length} 步`);
+  check('验收自检面板包含 11 步（5 草图 + 6 尺寸族）', accepts.length === 11, `${accepts.length} 步`);
   const failCount = await page.locator('.accept-step.fail').count();
   check('验收自检全部通过', failCount === 0, `${failCount} 个失败`);
   for (const step of accepts) {
@@ -233,6 +233,60 @@ try {
   const listed = await page.locator('.modal .preview-list li').count();
   check('删除点前预览关联约束', modalTitle.includes('删除点') && listed > 0, `${listed} 项`);
   await page.getByRole('button', { name: '取消' }).first().click();
+
+  // ---------------- 二维尺寸族工作区 ----------------
+  // 载入抽屉尺寸族示例，自动切到尺寸族工作区。
+  await page.getByRole('button', { name: /抽屉尺寸族/ }).first().click();
+  await page.waitForTimeout(250);
+  check('已切换到尺寸族工作区', await page.locator('.family-panel').count() === 1);
+
+  // 整域完整计算（默认半平面裁剪引擎）。
+  await page.getByRole('button', { name: '计算参数域' }).click();
+  await page.waitForTimeout(300);
+  check('显示整域计算完成标记', (await page.locator('.family-complete').count()) === 1);
+  const cellCount = await page.locator('.domain-cell').count();
+  check('斜边域图恰画出 10 个可行格点', cellCount === 10, `${cellCount} 个`);
+  const checksText = await page.locator('.family-checks').innerText();
+  check('(7,3) 在域内、(8,3) 在域外并标注违反制造界', checksText.includes('(7,3) 在域内') && checksText.includes('(8,3) 在域外'), checksText.replace(/\s+/g, ' '));
+  check('连续域为含斜边的凸多边形（非空）', (await page.locator('.domain-map path').count()) === 1);
+
+  // 切换到逐点枚举引擎，应得到同样 10 个格点。
+  await page.locator('.family-panel select').nth(0).selectOption('pointwise');
+  await page.getByRole('button', { name: '计算参数域' }).click();
+  await page.waitForTimeout(300);
+  check('逐点枚举引擎给出相同 10 格点', (await page.locator('.domain-cell').count()) === 10);
+  await page.locator('.family-panel select').nth(0).selectOption('domain');
+
+  // 选择 (7,3) 预览完整草图，确认生成独立工程（带 provenance），不覆盖原图。
+  const pointsBefore = await page.locator('.canvas-shell g[data-point]').count();
+  await page.locator('.domain-cell[data-u="7"][data-v="3"]').click();
+  await page.waitForTimeout(200);
+  check('格点 (7,3) 出现只读草图预览', (await page.locator('.sketch-preview').count()) === 1);
+  await page.getByRole('button', { name: '确认生成为独立工程' }).click();
+  await page.waitForTimeout(300);
+  check('确认后回到编辑面板并显示来源参数横幅', (await page.locator('.provenance-banner').count()) === 1);
+  const provText = await page.locator('.provenance-banner').innerText();
+  check('来源参数记录 w=7、h=3', provText.includes('w=7') && provText.includes('h=3'), provText.replace(/\s+/g, ' '));
+  check('独立工程仍含全部点（未破坏原图结构）', (await page.locator('.canvas-shell g[data-point]').count()) === pointsBefore);
+
+  // 回到尺寸族工作区：部分预算只报告已验证样本，不宣称全集。
+  await page.locator('.tabs button').nth(1).click();
+  await page.waitForTimeout(150);
+  await page.locator('.family-panel select').nth(1).selectOption('50');
+  await page.getByRole('button', { name: '计算参数域' }).click();
+  await page.waitForTimeout(200);
+  check('部分预算显示“仅完成部分样本、不宣称全集”', (await page.locator('.family-partial').count()) === 1);
+
+  // 改步长后旧域立即标记失效。
+  await page.getByLabel('参数1步长').fill('2');
+  await page.waitForTimeout(150);
+  check('改步长后旧域被标记为失效', (await page.locator('.family-stale').count()) === 1);
+  // 重新计算后失效标记消失，得到步长 2 的新域。
+  await page.locator('.family-panel select').nth(1).selectOption('full');
+  await page.getByRole('button', { name: '计算参数域' }).click();
+  await page.waitForTimeout(200);
+  check('重算后失效标记清除', (await page.locator('.family-stale').count()) === 0);
+  await page.getByLabel('参数1步长').fill('1');
 
   check('无运行期 JS 错误', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 

@@ -94,6 +94,20 @@ export interface SketchDoc {
   nextConstraint: number;
   createdAt: string;
   updatedAt: string;
+  /** 仅当本工程由尺寸族格点“确认生成”时存在；普通草图没有该字段。 */
+  provenance?: DocProvenance;
+}
+
+/** 尺寸族实例工程的来源参数（确认生成时写入，重开后仍可追溯）。 */
+export interface DocProvenance {
+  kind: 'family-instance';
+  sourceProjectId: string;
+  sourceProjectName: string;
+  paramNames: [string, string];
+  paramValues: [string, string];
+  engine: 'pointwise' | 'domain';
+  fingerprint: string;
+  createdAt: string;
 }
 
 export const DOC_VERSION = 1;
@@ -133,6 +147,7 @@ export function cloneDoc(doc: SketchDoc): SketchDoc {
     points: doc.points.map((p) => ({ ...p })),
     segments: doc.segments.map((s) => ({ ...s })),
     constraints: doc.constraints.map((c) => ({ ...c })),
+    provenance: doc.provenance ? { ...doc.provenance, paramNames: [...doc.provenance.paramNames] as [string, string], paramValues: [...doc.provenance.paramValues] as [string, string] } : undefined,
   };
 }
 

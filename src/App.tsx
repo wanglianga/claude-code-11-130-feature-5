@@ -4,6 +4,7 @@ import { AcceptancePanel, DocumentPanel, GeometryPanel, ProjectsPanel } from './
 import { DimensionHint, Inspector, SolvePanel, Toolbar } from './ui/shell';
 import type { DimKind, Tool } from './ui/shell';
 import { ConstraintDialog, DeletePreviewDialog, ImportErrorDialog, WitnessBox } from './ui/dialogs';
+import { FamilyPanel } from './ui/FamilyPanel';
 import { actionCreators, initialState, reducer, renderDoc } from './app/reducer';
 import { Frac, f } from './core/fraction';
 import { varKey } from './core/constraints';
@@ -15,7 +16,8 @@ import {
 } from './core/model';
 import { analyzeFreedom, solveDocument, solveDrag, validateDocument, WitnessDetail } from './core/solver';
 import { Camera, DEFAULT_CAMERA, fitCamera, toScreen } from './core/projection';
-import { buildRectangleDoc, buildTwoRectangleDoc, withEqualWidthBridge } from './core/scenarios';
+import { buildRectangleDoc, buildTwoRectangleDoc, withEqualWidthBridge, buildDrawerParentDoc, buildDrawerFamilyConfig } from './core/scenarios';
+import type { FamilyConfig } from './core/family';
 import { exportSketchSvg } from './core/exportSvg';
 import { deserializeDoc, serializeDoc } from './core/serialize';
 import { runAcceptance } from './core/acceptance';
@@ -71,6 +73,8 @@ export default function App() {
   const [storageNote, setStorageNote] = useState('正在连接 IndexedDB…');
   const [importError, setImportError] = useState<string | null>(null);
   const [acceptance, setAcceptance] = useState(() => runAcceptance());
+  const [familyConfig, setFamilyConfig] = useState<FamilyConfig | null>(null);
+  const [sideTab, setSideTab] = useState<'edit' | 'family'>('edit');
   const [canvasSize, setCanvasSize] = useState({ width: 960, height: 720 });
   const sizeRef = useRef(canvasSize);
   sizeRef.current = canvasSize;
@@ -464,6 +468,23 @@ export default function App() {
     [loadDoc],
   );
 
+  // 载入抽屉父草图并建立配套的二维尺寸族配置，然后切到尺寸族工作区。
+  const loadDrawerExample = useCallback(() => {
+    const doc = { ...buildDrawerParentDoc(), id: uniqueDocId() };
+    setFamilyConfig(buildDrawerFamilyConfig());
+    loadDoc(doc, '已载入抽屉尺寸族示例（w、h 各 0–20，步长 1）');
+    setSideTab('family');
+  }, [loadDoc]);
+
+  // 只有用户明确确认后才把格点实例作为独立工程载入；未确认的预览留在面板内。
+  const confirmFamilyInstance = useCallback(
+    (instance: SketchDoc) => {
+      loadDoc(instance, `已确认生成尺寸族实例：${instance.name}`);
+      setSideTab('edit');
+    },
+    [loadDoc],
+  );
+
   // keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -633,31 +654,46 @@ export default function App() {
 
       <aside className="side">
         <div className="tabs">
-          <button className="active">编辑面板</button>
+          <button className={sideTab === 'edit' ? 'active' : ''} onClick={() => setSideTab('edit')}>编辑面板</button>
+          <button className={sideTab === 'family' ? 'active' : ''} onClick={() => setSideTab('family')}>
+            尺寸族工作区{familyConfig ? '' : ''}
+          </button>
         </div>
-        <DocumentPanel
-          doc={doc}
-          dirty={state.dirty}
-          saving={saving}
-          revision={state.projectSavedRevision}
-          storageNote={storageNote}
-          onRename={(name) => commit({ ...doc, name }, `重命名为 ${name}`)}
-          onSave={() => void saveCurrent()}
-          onExportSvg={exportSvg}
-          onExportProject={exportProject}
-          onImportProject={(file) => void importFile(file)}
-          onDemoRect={() => newDoc('rect')}
-          onDemoTwo={() => newDoc('two')}
-          onDemoBridged={() => newDoc('bridge')}
-          onNewEmpty={() => newDoc('empty')}
-        />
-        <Inspector
-          doc={doc}
-          freedom={freedom}
-          selection={state.selection}
-          onDeletePoint={requestDeletePoint}
-          onMovePointExact={movePointExact}
-        />
+        {sideTab === 'family' ? (
+          <FamilyPanel
+            parent={doc}
+            config={familyConfig}
+            onConfigChange={setFamilyConfig}
+            onConfirmInstance={confirmFamilyInstance}
+            onNotify={(kind, text) => setMessage(kind, text)}
+          />
+        ) : (
+          <>
+            <DocumentPanel
+              doc={doc}
+              dirty={state.dirty}
+              saving={saving}
+              revision={state.projectSavedRevision}
+              storageNote={storageNote}
+              onRename={(name) => commit({ ...doc, name }, `重命名为 ${name}`)}
+              onSave={() => void saveCurrent()}
+              onExportSvg={exportSvg}
+              onExportProject={exportProject}
+              onImportProject={(file) => void importFile(file)}
+              onDemoRect={() => newDoc('rect')}
+              onDemoTwo={() => newDoc('two')}
+              onDemoBridged={() => newDoc('bridge')}
+              onNewEmpty={() => newDoc('empty')}
+              onDemoDrawer={loadDrawerExample}
+            />
+            {doc.provenance && <ProvenanceBanner doc={doc} />}
+            <Inspector
+              doc={doc}
+              freedom={freedom}
+              selection={state.selection}
+              onDeletePoint={requestDeletePoint}
+              onMovePointExact={movePointExact}
+            />
         <SolvePanel
           doc={doc}
           freedom={freedom}
@@ -713,6 +749,8 @@ export default function App() {
           onRefresh={() => void refreshProjects()}
         />
         <AcceptancePanel report={acceptance} onRefresh={() => setAcceptance(runAcceptance())} />
+          </>
+        )}
       </aside>
 
       {dialogOpen && (
@@ -745,5 +783,25 @@ export default function App() {
         </div>
       )}
     </div>
+  );
+}
+
+function ProvenanceBanner({ doc }: { doc: SketchDoc }) {
+  const p = doc.provenance;
+  if (!p) return null;
+  return (
+    <section className="side-section provenance-banner">
+      <h2>来源参数</h2>
+      <div className="stack tiny">
+        <div>本工程由尺寸族格点<b>确认生成</b>，与父草图是相互独立的工程。</div>
+        <div className="mono">
+          来源：{p.sourceProjectName}
+        </div>
+        <div className="mono">
+          {p.paramNames[0]}={p.paramValues[0]}　{p.paramNames[1]}={p.paramValues[1]}
+        </div>
+        <div className="muted">引擎：{p.engine === 'domain' ? '半平面裁剪' : '逐点枚举'} · 生成于 {new Date(p.createdAt).toLocaleString()}</div>
+      </div>
+    </section>
   );
 }

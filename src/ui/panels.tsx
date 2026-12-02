@@ -227,6 +227,7 @@ export interface DocumentPanelProps {
   onDemoTwo: () => void;
   onDemoBridged: () => void;
   onNewEmpty: () => void;
+  onDemoDrawer: () => void;
 }
 
 export function DocumentPanel(props: DocumentPanelProps) {
@@ -284,6 +285,9 @@ export function DocumentPanel(props: DocumentPanelProps) {
           </button>
           <button onClick={props.onDemoTwo}>两个独立矩形</button>
           <button onClick={props.onDemoBridged}>两矩形 + 等差桥</button>
+          <button className="wide primary" onClick={props.onDemoDrawer}>
+            抽屉尺寸族（w/h 二维参数 · 斜边域 · 10 组合）
+          </button>
           <button className="wide" onClick={props.onNewEmpty}>新建空白草图</button>
         </div>
       </div>

@@ -1,6 +1,7 @@
 import { Frac, f } from './fraction';
 import {
   Constraint,
+  DocProvenance,
   PointRec,
   SegmentRec,
   SketchDoc,
@@ -46,10 +47,22 @@ export interface SerializedProject {
   points: SerializedPoint[];
   segments: SerializedSegment[];
   constraints: SerializedConstraint[];
+  provenance?: SerializedProvenance;
   meta?: {
     savedAt?: string;
     note?: string;
   };
+}
+
+interface SerializedProvenance {
+  kind: 'family-instance';
+  sourceProjectId: string;
+  sourceProjectName: string;
+  paramNames: [string, string];
+  paramValues: [string, string];
+  engine: 'pointwise' | 'domain';
+  fingerprint: string;
+  createdAt: string;
 }
 
 function serializeConstraint(c: Constraint): SerializedConstraint {
@@ -89,7 +102,43 @@ export function serializeDoc(doc: SketchDoc, note?: string): SerializedProject {
     })),
     segments: doc.segments.map((s) => ({ id: s.id, a: s.a, b: s.b })),
     constraints: doc.constraints.map(serializeConstraint),
+    provenance: doc.provenance ? serializeProvenance(doc.provenance) : undefined,
     meta: { savedAt: nowIso(), note },
+  };
+}
+
+function serializeProvenance(p: DocProvenance): SerializedProvenance {
+  return {
+    kind: p.kind,
+    sourceProjectId: p.sourceProjectId,
+    sourceProjectName: p.sourceProjectName,
+    paramNames: [p.paramNames[0], p.paramNames[1]],
+    paramValues: [p.paramValues[0], p.paramValues[1]],
+    engine: p.engine,
+    fingerprint: p.fingerprint,
+    createdAt: p.createdAt,
+  };
+}
+
+function deserializeProvenance(raw: unknown): DocProvenance | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const p = raw as Record<string, unknown>;
+  if (p.kind !== 'family-instance') return undefined;
+  const names = p.paramNames;
+  const values = p.paramValues;
+  if (!Array.isArray(names) || names.length !== 2 || !Array.isArray(values) || values.length !== 2) {
+    throw new Error('来源参数 paramNames/paramValues 必须是两个元素');
+  }
+  const engine = p.engine === 'pointwise' || p.engine === 'domain' ? p.engine : 'domain';
+  return {
+    kind: 'family-instance',
+    sourceProjectId: str(p.sourceProjectId, 'provenance.sourceProjectId'),
+    sourceProjectName: str(p.sourceProjectName, 'provenance.sourceProjectName'),
+    paramNames: [str(names[0], 'provenance.paramNames[0]'), str(names[1], 'provenance.paramNames[1]')],
+    paramValues: [str(values[0], 'provenance.paramValues[0]'), str(values[1], 'provenance.paramValues[1]')],
+    engine,
+    fingerprint: str(p.fingerprint, 'provenance.fingerprint'),
+    createdAt: str(p.createdAt, 'provenance.createdAt'),
   };
 }
 
@@ -194,6 +243,8 @@ export function deserializeDoc(raw: unknown): SketchDoc {
   };
   const errors = validateDoc(doc);
   if (errors.length) throw new Error(`工程文件引用校验失败: ${errors.join('; ')}`);
+  const provenance = deserializeProvenance(project.provenance);
+  if (provenance) doc.provenance = provenance;
   return doc;
 }
 
